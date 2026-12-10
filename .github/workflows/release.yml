@@ -1,0 +1,63 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: windows-x86_64
+          - os: ubuntu-latest
+            artifact: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev
+      - name: Test
+        run: cargo test --workspace
+      - name: Build release
+        run: cargo build --release --workspace
+      - name: Package (Windows zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/vehicle-fea-server.exe, target/release/vehicle-fea-client.exe, README.md, LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath "vehicle-strength-studio-${{ github.ref_name }}-windows-x86_64.zip"
+      - name: Package (Linux tar.gz)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          cp target/release/vehicle-fea-server target/release/vehicle-fea-client README.md LICENSE dist/
+          tar czf "vehicle-strength-studio-${{ github.ref_name }}-linux-x86_64.tar.gz" -C dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.artifact }}
+          path: vehicle-strength-studio-*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/vehicle-strength-studio-*
+          generate_release_notes: true
