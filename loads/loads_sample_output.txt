@@ -1,0 +1,66 @@
+Sample vehicle: {'mass_kg': 290.0, 'front_frac': 0.47, 'cg_height_mm': 260.0, 'wheelbase_mm': 1550.0, 'track_front_mm': 1220.0, 'track_rear_mm': 1180.0, 'tire_radius_mm': 230.0, 'roll_share_front': 0.55, 'brake_bias_front': 0.65, 'mu_tire': 1.6}
+Static FL wheel load: 668 N
+
+== LC1 cornering 1.6g (FL outside)
+   contact Fx,Fy,Fz =        0     1923     1202 N   mu_used=1.60 (limit 1.6)
+   UCA_front       -801 N  (compression)  tube transverse=232 N
+   UCA_rear        -518 N  (compression)  tube transverse=227 N
+   LCA_front       1272 N  (tension)  tube transverse=1051 N
+   LCA_rear        1347 N  (tension)  tube transverse=1028 N
+   TieRod           183 N  (tension)
+   Pushrod        -3037 N  (compression)
+   UBJ on upright = [    -61    1387    -165] N
+   LBJ on upright = [     61   -3127   -1044] N
+   upright eq. residual F=7.74e-13 N, M=1.12e-10 Nmm; LCA moment resid=0 Nmm
+
+== LC2 braking 1.5g (FL)
+   contact Fx,Fy,Fz =    -1386        0     1026 N   mu_used=1.35 (limit 1.6)
+   UCA_front      -3569 N  (compression)  tube transverse=1223 N
+   UCA_rear        2731 N  (tension)  tube transverse=1195 N
+   LCA_front       5391 N  (tension)  tube transverse=1774 N
+   LCA_rear       -3899 N  (compression)  tube transverse=1864 N
+   TieRod          -330 N  (compression)
+   Pushrod        -2140 N  (compression)
+   UBJ on upright = [  -2386     -58       7] N
+   LBJ on upright = [   3773    -272   -1021] N
+   upright eq. residual F=1.36e-12 N, M=1.46e-11 Nmm; LCA moment resid=0 Nmm
+   brake torque = 319 Nm -> caliper force @r=90mm = 3543 N
+
+== LC3 bump 3g (FL)
+   contact Fx,Fy,Fz =        0        0     2005 N   mu_used=0.00 (limit 1.6)
+   UCA_front       -266 N  (compression)  tube transverse=3 N
+   UCA_rear           7 N  (tension)  tube transverse=3 N
+   LCA_front       -278 N  (compression)  tube transverse=976 N
+   LCA_rear         111 N  (tension)  tube transverse=1105 N
+   TieRod             0 N  (tension)
+   Pushrod        -4059 N  (compression)
+   UBJ on upright = [    -95     239     -28] N
+   LBJ on upright = [     95    -239   -1977] N
+   upright eq. residual F=1.75e-12 N, M=2.46e-12 Nmm; LCA moment resid=0 Nmm
+
+== LC4 brake+corner 1.2/1.2g (FL out)
+   contact Fx,Fy,Fz =    -1109     1625     1355 N   mu_used=1.45 (limit 1.6)
+   UCA_front      -3469 N  (compression)  tube transverse=782 N
+   UCA_rear        1745 N  (tension)  tube transverse=764 N
+   LCA_front       5455 N  (tension)  tube transverse=1083 N
+   LCA_rear       -2007 N  (compression)  tube transverse=1280 N
+   TieRod          -109 N  (compression)
+   Pushrod        -3304 N  (compression)
+   UBJ on upright = [  -1937    1069    -127] N
+   LBJ on upright = [   3047   -2804   -1224] N
+   upright eq. residual F=1.72e-12 N, M=2.69e-11 Nmm; LCA moment resid=0 Nmm
+   brake torque = 255 Nm -> caliper force @r=90mm = 2834 N
+
+== LC5 kerb strike diag (FL)
+   contact Fx,Fy,Fz =     -739     1801     2252 N   mu_used=0.86 (limit 1.6)
+   UCA_front      -2731 N  (compression)  tube transverse=436 N
+   UCA_rear         973 N  (tension)  tube transverse=426 N
+   LCA_front       3987 N  (tension)  tube transverse=1201 N
+   LCA_rear        -785 N  (compression)  tube transverse=1448 N
+   TieRod            -5 N  (compression)
+   Pushrod        -5158 N  (compression)
+   UBJ on upright = [  -1357    1338    -159] N
+   LBJ on upright = [   2097   -3144   -2093] N
+   upright eq. residual F=1.82e-12 N, M=2.92e-11 Nmm; LCA moment resid=0 Nmm
+   brake torque = 170 Nm -> caliper force @r=90mm = 1890 N
+

@@ -1,0 +1,4 @@
+grid h=8.0: elems=442  max sxx(near hole)=30.05 MPa Kt=3.005   max sxx(all)=30.05
+grid h=5.0: elems=955  max sxx(near hole)=30.14 MPa Kt=3.014   max sxx(all)=30.14
+grid h=3.5: elems=1884  max sxx(near hole)=30.11 MPa Kt=3.011   max sxx(all)=30.11
+Theory: Kt(gross) ~ 3.0 for d/W=0.1 (net Kt 2.72). Pass: Kt within ~5% and rising toward theory under refinement.

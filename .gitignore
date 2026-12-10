@@ -1,0 +1,9 @@
+/target
+vehicle-fea-data/
+*.frd
+*.dat
+*.sta
+*.cvg
+*.12d
+__pycache__/
+.venv/

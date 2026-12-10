@@ -1,0 +1,5 @@
+Theory: tip delta=0.5714 mm, root sigma=60.0 MPa
+mesh 10x2x2: nodes=99 tip delta=0.5664 mm err=0.87%  reaction_z=100.00 N (expect +100)
+mesh 20x4x4: nodes=525 tip delta=0.5696 mm err=0.32%  reaction_z=100.00 N (expect +100)
+mesh 40x6x6: nodes=2009 tip delta=0.5707 mm err=0.13%  reaction_z=100.00 N (expect +100)
+Note: Timoshenko shear correction for L/h=10 is only ~+0.8%, so a converged FEM result should land within ~1-2% of Euler-Bernoulli. Exact reaction balance is the other pass criterion.
