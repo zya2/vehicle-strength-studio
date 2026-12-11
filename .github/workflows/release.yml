@@ -30,19 +30,23 @@ jobs:
         run: cargo test --workspace
       - name: Build release
         run: cargo build --release --workspace
-      - name: Package (Windows zip)
+      - name: Package (Windows server/client zips)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/vehicle-fea-server.exe, target/release/vehicle-fea-client.exe, README.md, LICENSE dist/
-          Compress-Archive -Path dist/* -DestinationPath "vehicle-strength-studio-${{ github.ref_name }}-windows-x86_64.zip"
-      - name: Package (Linux tar.gz)
+          New-Item -ItemType Directory -Force dist-server, dist-client | Out-Null
+          Copy-Item target/release/vehicle-fea-server.exe, README.md, LICENSE dist-server/
+          Copy-Item target/release/vehicle-fea-client.exe, README.md, LICENSE dist-client/
+          Compress-Archive -Path dist-server/* -DestinationPath "vehicle-strength-studio-${{ github.ref_name }}-windows-server.zip"
+          Compress-Archive -Path dist-client/* -DestinationPath "vehicle-strength-studio-${{ github.ref_name }}-windows-client.zip"
+      - name: Package (Linux server/client tar.gz)
         if: runner.os == 'Linux'
         run: |
-          mkdir -p dist
-          cp target/release/vehicle-fea-server target/release/vehicle-fea-client README.md LICENSE dist/
-          tar czf "vehicle-strength-studio-${{ github.ref_name }}-linux-x86_64.tar.gz" -C dist .
+          mkdir -p dist-server dist-client
+          cp target/release/vehicle-fea-server README.md LICENSE dist-server/
+          cp target/release/vehicle-fea-client README.md LICENSE dist-client/
+          tar czf "vehicle-strength-studio-${{ github.ref_name }}-linux-server.tar.gz" -C dist-server .
+          tar czf "vehicle-strength-studio-${{ github.ref_name }}-linux-client.tar.gz" -C dist-client .
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.artifact }}
