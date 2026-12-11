@@ -1,0 +1,1 @@
+{"density_tonne_per_mm3":7.1e-9,"id":"fcd450","name":"FCD450 (球状黒鉛鋳鉄)","notes":"実車ナックル・ハブの定番鋳鉄。鋳造欠陥・肉厚による強度ばらつきを見込むこと。","poisson_ratio":0.27,"source":"JIS/AMS spec-minimum class values (handbook). Verify against the actual mill sheet / temper before ordering.","temper":null,"ultimate_strength_mpa":450.0,"yield_strength_mpa":310.0,"youngs_modulus_mpa":169000.0}

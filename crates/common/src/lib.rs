@@ -151,6 +151,91 @@ impl Default for Hardpoints {
 }
 
 // ---------------------------------------------------------------------------
+// Vehicle presets (student-formula class and real-car class)
+// ---------------------------------------------------------------------------
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VehiclePreset {
+    pub id: String,
+    pub name: String,
+    pub vehicle: VehicleParams,
+    pub hardpoints: Hardpoints,
+    pub notes: String,
+}
+
+/// Scale sample hardpoints: y (inboard distances) by `sy`, x/z by `szx`.
+/// Angles change only modestly for the ratios used here, so the 8-equation
+/// corner solve stays well conditioned (pinned by unit tests).
+fn scaled_hardpoints(sy: f64, szx: f64) -> Hardpoints {
+    let b = Hardpoints::default();
+    let s = |p: Vec3| [p[0] * szx, p[1] * sy, p[2] * szx];
+    Hardpoints {
+        ubj: s(b.ubj),
+        lbj: s(b.lbj),
+        tie_rod_outer: s(b.tie_rod_outer),
+        pushrod_lca: s(b.pushrod_lca),
+        uca_front_chassis: s(b.uca_front_chassis),
+        uca_rear_chassis: s(b.uca_rear_chassis),
+        lca_front_chassis: s(b.lca_front_chassis),
+        lca_rear_chassis: s(b.lca_rear_chassis),
+        tie_rod_chassis: s(b.tie_rod_chassis),
+        pushrod_chassis: s(b.pushrod_chassis),
+    }
+}
+
+pub fn builtin_vehicle_presets() -> Vec<VehiclePreset> {
+    let sf = VehicleParams::default();
+    vec![
+        VehiclePreset {
+            id: "student-formula".into(),
+            name: "学生フォーミュラ（サンプル）".into(),
+            vehicle: sf.clone(),
+            hardpoints: Hardpoints::default(),
+            notes: "290kg級FSAEサンプル値。実測値（質量・重心高・ハードポイント）に置き換えること。".into(),
+        },
+        VehiclePreset {
+            id: "real-car-compact".into(),
+            name: "実車コンパクト（サンプル）".into(),
+            vehicle: VehicleParams {
+                mass_kg: 1150.0,
+                front_frac: 0.60,
+                cg_height_mm: 520.0,
+                wheelbase_mm: 2600.0,
+                track_front_mm: 1480.0,
+                track_rear_mm: 1460.0,
+                tire_radius_mm: 310.0,
+                roll_share_front: 0.58,
+                brake_bias_front: 0.70,
+                mu_tire: 1.0,
+            },
+            hardpoints: scaled_hardpoints(1480.0 / 1220.0, 310.0 / 230.0),
+            notes: "1150kg級FFコンパクトのサンプル値。荷重モデルはダブルウィッシュボーン近似で、実車のマクファーソン式は未対応（対応予定）。LC1の1.6gはタイヤμ=1.0を超えるためμ超過として警告される。実測値に置き換えること。".into(),
+        },
+        VehiclePreset {
+            id: "real-car-sports".into(),
+            name: "実車スポーツ（サンプル）".into(),
+            vehicle: VehicleParams {
+                mass_kg: 1450.0,
+                front_frac: 0.52,
+                cg_height_mm: 480.0,
+                wheelbase_mm: 2700.0,
+                track_front_mm: 1560.0,
+                track_rear_mm: 1540.0,
+                tire_radius_mm: 330.0,
+                roll_share_front: 0.55,
+                brake_bias_front: 0.68,
+                mu_tire: 1.2,
+            },
+            hardpoints: scaled_hardpoints(1560.0 / 1220.0, 330.0 / 230.0),
+            notes: "1450kg級スポーツのサンプル値。ダブルウィッシュボーン前提のハードポイント（実測に置き換えること）。".into(),
+        },
+    ]
+}
+
+pub fn vehicle_preset_by_id(id: &str) -> Option<VehiclePreset> {
+    builtin_vehicle_presets().into_iter().find(|p| p.id == id)
+}
+
+// ---------------------------------------------------------------------------
 // Load cases
 // ---------------------------------------------------------------------------
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,6 +302,14 @@ pub struct LoadCaseResult {
     pub caliper_force_n_at_90mm: f64,
     pub residual_force_n: f64,
     pub residual_moment_nmm: f64,
+    /// Material profile attached to the job for traceability (set by the
+    /// server after resolving the request; load-case math itself is
+    /// material-independent, so no safety factor is derived here).
+    #[serde(default)]
+    pub material_profile: Option<MaterialProfile>,
+    /// Vehicle preset the inputs came from, when one was used.
+    #[serde(default)]
+    pub vehicle_preset: Option<String>,
 }
 
 fn arm_tube_forces(
@@ -372,7 +465,168 @@ pub fn compute_load_case(
         caliper_force_n_at_90mm: brake_torque_nmm / 90.0,
         residual_force_n: residual_force,
         residual_moment_nmm: residual_moment,
+        material_profile: None,
+        vehicle_preset: None,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Material profiles
+// ---------------------------------------------------------------------------
+/// Material data used for FEM input and safety-factor judgement.
+///
+/// Density uses the internal mm-N-MPa-tonne unit system
+/// (tonne/mm^3; 1 g/cm^3 = 1e-9 tonne/mm^3). `yield_strength_mpa: None`
+/// means "unknown material": stress results are still valid, but no safety
+/// factor may be claimed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MaterialProfile {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub temper: Option<String>,
+    pub youngs_modulus_mpa: f64,
+    pub poisson_ratio: f64,
+    pub density_tonne_per_mm3: f64,
+    #[serde(default)]
+    pub yield_strength_mpa: Option<f64>,
+    #[serde(default)]
+    pub ultimate_strength_mpa: Option<f64>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+pub fn density_from_g_cm3(g_cm3: f64) -> f64 { g_cm3 * 1e-9 }
+
+impl MaterialProfile {
+    pub fn density_g_cm3(&self) -> f64 { self.density_tonne_per_mm3 * 1e9 }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.is_empty()
+            || !self.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
+            return Err(format!(
+                "material id '{}' is invalid (use lowercase letters, digits, '-')",
+                self.id
+            ));
+        }
+        if !(self.youngs_modulus_mpa.is_finite() && self.youngs_modulus_mpa > 0.0) {
+            return Err(format!("material '{}': Young's modulus must be > 0 MPa", self.id));
+        }
+        if !(self.poisson_ratio > 0.0 && self.poisson_ratio < 0.5) {
+            return Err(format!(
+                "material '{}': Poisson ratio must satisfy 0 < nu < 0.5 (got {})",
+                self.id, self.poisson_ratio
+            ));
+        }
+        if !(self.density_tonne_per_mm3.is_finite() && self.density_tonne_per_mm3 > 0.0) {
+            return Err(format!("material '{}': density must be > 0", self.id));
+        }
+        if let Some(y) = self.yield_strength_mpa {
+            if !(y.is_finite() && y > 0.0) {
+                return Err(format!("material '{}': yield strength must be > 0 MPa", self.id));
+            }
+        }
+        if let Some(u) = self.ultimate_strength_mpa {
+            if !(u.is_finite() && u > 0.0) {
+                return Err(format!("material '{}': ultimate strength must be > 0 MPa", self.id));
+            }
+            if let Some(y) = self.yield_strength_mpa {
+                if u < y {
+                    return Err(format!(
+                        "material '{}': ultimate strength {} < yield strength {}",
+                        self.id, u, y
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Safety factor = yield / von Mises stress. Returns None when the yield
+/// strength is unknown (unknown material) or the stress is not positive;
+/// callers must then report stress only, without a safety claim.
+pub fn safety_factor(material: &MaterialProfile, max_von_mises_mpa: f64) -> Option<f64> {
+    let y = material.yield_strength_mpa?;
+    if max_von_mises_mpa > 0.0 && max_von_mises_mpa.is_finite() {
+        Some(y / max_von_mises_mpa)
+    } else {
+        None
+    }
+}
+
+const SPEC_MIN_SOURCE: &str =
+    "JIS/AMS spec-minimum class values (handbook). Verify against the actual mill sheet / temper before ordering.";
+
+pub fn builtin_materials() -> Vec<MaterialProfile> {
+    let m = |id: &str, name: &str, temper: Option<&str>, e: f64, nu: f64, rho: f64,
+             y: Option<f64>, u: Option<f64>, notes: &str| MaterialProfile {
+        id: id.into(),
+        name: name.into(),
+        temper: temper.map(|t| t.into()),
+        youngs_modulus_mpa: e,
+        poisson_ratio: nu,
+        density_tonne_per_mm3: density_from_g_cm3(rho),
+        yield_strength_mpa: y,
+        ultimate_strength_mpa: u,
+        source: SPEC_MIN_SOURCE.into(),
+        notes: notes.into(),
+    };
+    vec![
+        m("a7075-t6", "A7075-T6 (超々ジュラルミン)", Some("T6"), 71700.0, 0.33, 2.81,
+          Some(503.0), Some(572.0), "FSAEアップライト定番。応力腐食割れに注意（T73等の検討も）。"),
+        m("a6061-t6", "A6061-T6", Some("T6"), 68900.0, 0.33, 2.70,
+          Some(276.0), Some(310.0), "溶接構造向き。溶接部は強度低下（HAZ）を見込むこと。"),
+        m("a2017-t4", "A2017-T4 (ジュラルミン)", Some("T4"), 73100.0, 0.33, 2.79,
+          Some(275.0), Some(425.0), "切削性良好。耐食性は7075系より劣る。"),
+        m("s45c", "S45C (機械構造用炭素鋼)", Some("焼ならし級"), 205000.0, 0.29, 7.85,
+          Some(345.0), Some(570.0), "焼ならし材の規格級値。熱処理条件で大きく変わる。"),
+        m("scm435", "SCM435 (クロムモリブデン鋼)", Some("焼入れ焼戻し級"), 205000.0, 0.29, 7.85,
+          Some(785.0), Some(930.0), "調質条件（焼戻し温度）で強度が大きく変わる。実材の条件を確認すること。"),
+        m("sus304", "SUS304 (ステンレス)", Some("固溶化熱処理"), 193000.0, 0.29, 7.93,
+          Some(205.0), Some(520.0), "降伏は0.2%耐力。加工硬化で実強度は上がるが設計値は規格値で見る。"),
+        m("ti-6al-4v", "Ti-6Al-4V (チタン合金)", Some("焼なまし"), 113800.0, 0.34, 4.43,
+          Some(880.0), Some(950.0), "軽量高強度。切削・入手性とコストに注意。"),
+        m("fcd450", "FCD450 (球状黒鉛鋳鉄)", None, 169000.0, 0.27, 7.10,
+          Some(310.0), Some(450.0), "実車ナックル・ハブの定番鋳鉄。鋳造欠陥・肉厚による強度ばらつきを見込むこと。"),
+    ]
+}
+
+pub fn material_by_id(id: &str) -> Option<MaterialProfile> {
+    builtin_materials().into_iter().find(|m| m.id == id)
+}
+
+pub fn default_material() -> MaterialProfile {
+    material_by_id("a7075-t6").unwrap()
+}
+
+/// Resolve a material selection against a catalogue (built-ins possibly
+/// overridden/extended by server-side profile files). Inline profile wins
+/// over id; absent selection defaults to A7075-T6.
+pub fn resolve_material(
+    catalogue: &[MaterialProfile],
+    material_id: Option<&str>,
+    inline: Option<&MaterialProfile>,
+) -> Result<MaterialProfile, String> {
+    if let Some(p) = inline {
+        p.validate()?;
+        return Ok(p.clone());
+    }
+    if let Some(id) = material_id {
+        return catalogue
+            .iter()
+            .find(|m| m.id == id)
+            .cloned()
+            .ok_or_else(|| format!("unknown material_id '{}'", id));
+    }
+    Ok(catalogue
+        .iter()
+        .find(|m| m.id == "a7075-t6")
+        .cloned()
+        .unwrap_or_else(default_material))
 }
 
 // ---------------------------------------------------------------------------
@@ -385,10 +639,18 @@ pub struct CantileverParams {
     pub ny: usize,
     pub nz: usize,
     pub threads: Option<usize>,
+    /// Material selection: catalogue id, or an inline profile (wins over id).
+    /// Absent selection defaults to A7075-T6.
+    #[serde(default)]
+    pub material_id: Option<String>,
+    #[serde(default)]
+    pub material: Option<MaterialProfile>,
 }
 
 impl Default for CantileverParams {
-    fn default() -> Self { Self { nx: 20, ny: 4, nz: 4, threads: None } }
+    fn default() -> Self {
+        Self { nx: 20, ny: 4, nz: 4, threads: None, material_id: None, material: None }
+    }
 }
 
 pub const CANT_L: f64 = 100.0;
@@ -399,13 +661,45 @@ pub const CANT_NU: f64 = 0.33;
 pub const CANT_P: f64 = 100.0;
 
 pub fn cantilever_theory_delta_mm() -> f64 {
-    let i = CANT_B * CANT_H.powi(3) / 12.0;
-    CANT_P * CANT_L.powi(3) / (3.0 * CANT_E * i)
+    cantilever_theory_delta_mm_for_e(CANT_E)
 }
 
-/// Generate the CalculiX .inp text for the cantilever validation case.
-/// Returns (inp_text, node_count, element_count).
+pub fn cantilever_theory_delta_mm_for_e(youngs_modulus_mpa: f64) -> f64 {
+    let i = CANT_B * CANT_H.powi(3) / 12.0;
+    CANT_P * CANT_L.powi(3) / (3.0 * youngs_modulus_mpa * i)
+}
+
+/// Theoretical root bending stress sigma = P*L*c/I (independent of E).
+pub fn cantilever_root_stress_mpa() -> f64 {
+    let i = CANT_B * CANT_H.powi(3) / 12.0;
+    CANT_P * CANT_L * (CANT_H / 2.0) / i
+}
+
+/// Generate the CalculiX .inp text for the cantilever validation case
+/// (legacy aluminium constants). Returns (inp_text, node_count, element_count).
 pub fn cantilever_inp(p: &CantileverParams) -> (String, usize, usize) {
+    cantilever_inp_e(p, CANT_E, CANT_NU, "AL")
+}
+
+/// Cantilever .inp using a material profile's E / nu.
+pub fn cantilever_inp_with_material(
+    p: &CantileverParams,
+    material: &MaterialProfile,
+) -> (String, usize, usize) {
+    let name: String = material
+        .id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+        .collect();
+    cantilever_inp_e(p, material.youngs_modulus_mpa, material.poisson_ratio, &name)
+}
+
+fn cantilever_inp_e(
+    p: &CantileverParams,
+    youngs_modulus_mpa: f64,
+    poisson_ratio: f64,
+    material_name: &str,
+) -> (String, usize, usize) {
     use std::collections::HashMap;
     let (nx, ny, nz) = (p.nx, p.ny, p.nz);
     let nid = |i: usize, j: usize, k: usize| 1 + i + (nx + 1) * j + (nx + 1) * (ny + 1) * k;
@@ -472,7 +766,7 @@ pub fn cantilever_inp(p: &CantileverParams) -> (String, usize, usize) {
         let rest: Vec<String> = ns[10..].iter().map(|x| x.to_string()).collect();
         s.push_str(&format!("{}, {},\n   {}\n", e, first.join(", "), rest.join(", ")));
     }
-    s.push_str(&format!("*MATERIAL, NAME=AL\n*ELASTIC\n{}, {}\n*SOLID SECTION, ELSET=BEAM, MATERIAL=AL\n", CANT_E, CANT_NU));
+    s.push_str(&format!("*MATERIAL, NAME={}\n*ELASTIC\n{}, {}\n*SOLID SECTION, ELSET=BEAM, MATERIAL={}\n", material_name, youngs_modulus_mpa, poisson_ratio, material_name));
     let write_set = |s: &mut String, name: &str, set: &[usize]| {
         s.push_str(&format!("*NSET, NSET={}\n", name));
         for chunk in set.chunks(8) {
@@ -529,18 +823,84 @@ pub struct HealthResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LoadCaseRequest {
-    pub vehicle: VehicleParams,
-    pub hardpoints: Hardpoints,
+    /// Explicit vehicle parameters. When absent, the preset's are used.
+    pub vehicle: Option<VehicleParams>,
+    /// Explicit hardpoints. When absent, the preset's are used.
+    pub hardpoints: Option<Hardpoints>,
     pub case: LoadCase,
+    /// Vehicle preset id (see `builtin_vehicle_presets`). Explicit
+    /// vehicle/hardpoints win over the preset's values.
+    pub vehicle_preset: Option<String>,
+    /// Material selection: catalogue id, or an inline profile (wins).
+    pub material_id: Option<String>,
+    pub material: Option<MaterialProfile>,
 }
 
 impl Default for LoadCaseRequest {
     fn default() -> Self {
         Self {
-            vehicle: VehicleParams::default(),
-            hardpoints: Hardpoints::default(),
+            vehicle: None,
+            hardpoints: None,
             case: preset_cases().into_iter().next().unwrap(),
+            vehicle_preset: None,
+            material_id: None,
+            material: None,
         }
+    }
+}
+
+/// A load-case request with presets/material resolved to concrete inputs.
+#[derive(Debug, Clone)]
+pub struct ResolvedLoadCase {
+    pub vehicle: VehicleParams,
+    pub hardpoints: Hardpoints,
+    pub case: LoadCase,
+    pub material: MaterialProfile,
+    pub vehicle_preset: Option<String>,
+}
+
+impl LoadCaseRequest {
+    /// Resolve presets and material against a material catalogue.
+    /// An entirely empty request resolves to the student-formula preset
+    /// with A7075-T6 (backward-compatible default).
+    pub fn resolve(&self, materials: &[MaterialProfile]) -> Result<ResolvedLoadCase, String> {
+        let (vehicle, hardpoints, preset_label) = match &self.vehicle_preset {
+            Some(id) => {
+                let preset = vehicle_preset_by_id(id)
+                    .ok_or_else(|| format!("unknown vehicle_preset '{}'", id))?;
+                (
+                    self.vehicle.clone().unwrap_or(preset.vehicle),
+                    self.hardpoints.clone().unwrap_or(preset.hardpoints),
+                    Some(id.clone()),
+                )
+            }
+            None => {
+                if self.vehicle.is_none() && self.hardpoints.is_none() {
+                    let preset = vehicle_preset_by_id("student-formula").unwrap();
+                    (preset.vehicle, preset.hardpoints, Some(preset.id))
+                } else {
+                    // Custom inputs: missing side falls back to the sample
+                    // geometry, matching the pre-preset default behaviour.
+                    (
+                        self.vehicle.clone().unwrap_or_default(),
+                        self.hardpoints.clone().unwrap_or_default(),
+                        None,
+                    )
+                }
+            }
+        };
+        let material = resolve_material(
+            materials,
+            self.material_id.as_deref(),
+            self.material.as_ref(),
+        )?;
+        Ok(ResolvedLoadCase {
+            vehicle,
+            hardpoints,
+            case: self.case.clone(),
+            material,
+            vehicle_preset: preset_label,
+        })
     }
 }
 
@@ -563,6 +923,16 @@ pub struct CantileverResult {
     pub fem_delta_mm: Option<f64>,
     pub error_pct: Option<f64>,
     pub solver: String,
+    /// Material used for E/nu and the safety-factor judgement.
+    #[serde(default)]
+    pub material_profile: Option<MaterialProfile>,
+    /// Theoretical root bending stress [MPa] (E-independent).
+    #[serde(default)]
+    pub root_stress_mpa: f64,
+    /// yield / root stress. None when the yield strength is unknown:
+    /// stress only, no safety claim.
+    #[serde(default)]
+    pub safety_factor: Option<f64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -644,6 +1014,144 @@ mod tests {
         assert!(inp.contains("C3D20"));
         assert_eq!(ne, 20 * 4 * 4);
         assert!(nn > 500);
+    }
+
+    #[test]
+    fn builtin_materials_are_valid() {
+        let mats = builtin_materials();
+        assert_eq!(mats.len(), 8);
+        for m in &mats {
+            m.validate().unwrap_or_else(|e| panic!("{}: {}", m.id, e));
+            assert!(m.yield_strength_mpa.is_some(), "{} needs a yield value", m.id);
+        }
+        let a = material_by_id("a7075-t6").unwrap();
+        approx(a.youngs_modulus_mpa, 71700.0, 0.001);
+        approx(a.yield_strength_mpa.unwrap(), 503.0, 0.001);
+        assert!(material_by_id("no-such-material").is_none());
+    }
+
+    #[test]
+    fn safety_factor_math_and_unknown_material() {
+        let a = material_by_id("a7075-t6").unwrap();
+        approx(safety_factor(&a, 100.0).unwrap(), 5.03, 0.001);
+        approx(safety_factor(&a, cantilever_root_stress_mpa()).unwrap(), 503.0 / 60.0, 0.001);
+        let mut unknown = a.clone();
+        unknown.yield_strength_mpa = None;
+        assert!(safety_factor(&unknown, 100.0).is_none());
+        assert!(safety_factor(&a, 0.0).is_none());
+    }
+
+    #[test]
+    fn material_json_roundtrip_and_validation() {
+        let a = material_by_id("fcd450").unwrap();
+        let text = serde_json::to_string(&a).unwrap();
+        let back: MaterialProfile = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.id, "fcd450");
+        approx(back.density_g_cm3(), 7.1, 0.001);
+        back.validate().unwrap();
+
+        // Unknown material: yield null is representable and valid.
+        let unknown: MaterialProfile = serde_json::from_str(
+            r#"{"id":"mystery-alloy","name":"未知合金","youngs_modulus_mpa":120000.0,
+                "poisson_ratio":0.3,"density_tonne_per_mm3":4.5e-9,
+                "yield_strength_mpa":null,"source":"user measurement pending"}"#,
+        ).unwrap();
+        unknown.validate().unwrap();
+        assert!(safety_factor(&unknown, 50.0).is_none());
+
+        // Invalid profiles are rejected with a clear error.
+        let mut bad = unknown.clone();
+        bad.poisson_ratio = 0.6;
+        assert!(bad.validate().unwrap_err().contains("Poisson"));
+        bad.poisson_ratio = 0.3;
+        bad.youngs_modulus_mpa = -1.0;
+        assert!(bad.validate().unwrap_err().contains("Young"));
+        bad.youngs_modulus_mpa = 120000.0;
+        bad.id = "Bad ID".into();
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn vehicle_presets_solve_and_scale() {
+        let cases = preset_cases();
+        let lc1 = cases.iter().find(|c| c.id == "LC1").unwrap();
+        let mut fz_by_preset = Vec::new();
+        for preset in builtin_vehicle_presets() {
+            // Static front wheel load matches hand calculation.
+            let static_case = LoadCase {
+                id: "STATIC".into(), name: "static".into(),
+                ax_g: 0.0, ay_g: 0.0, bump_g: 1.0, front: true, outside: true,
+            };
+            let fz_static = wheel_loads(&preset.vehicle, &static_case)[2];
+            let expected = preset.vehicle.mass_kg * preset.vehicle.front_frac * G / 2.0;
+            approx(fz_static, expected, 0.01);
+
+            let r = compute_load_case(&preset.vehicle, &preset.hardpoints, lc1)
+                .unwrap_or_else(|e| panic!("{}: {}", preset.id, e));
+            assert!(r.residual_force_n < 1e-6,
+                "{} F residual {}", preset.id, r.residual_force_n);
+            assert!(r.residual_moment_nmm < 1e-6,
+                "{} M residual {}", preset.id, r.residual_moment_nmm);
+            fz_by_preset.push((preset.id.clone(), r.contact_n[2]));
+        }
+        let fz = |id: &str| fz_by_preset.iter().find(|(i, _)| i == id).unwrap().1;
+        assert!(fz("real-car-compact") > fz("student-formula"),
+            "compact Fz {} should exceed formula Fz {}", fz("real-car-compact"), fz("student-formula"));
+        assert!(fz("real-car-sports") > fz("real-car-compact"));
+    }
+
+    #[test]
+    fn request_resolution_defaults_and_overrides() {
+        let mats = builtin_materials();
+        // Empty request: student-formula + a7075-t6.
+        let r = LoadCaseRequest::default().resolve(&mats).unwrap();
+        assert_eq!(r.vehicle_preset.as_deref(), Some("student-formula"));
+        assert_eq!(r.material.id, "a7075-t6");
+        approx(r.vehicle.mass_kg, 290.0, 0.001);
+
+        // Preset selection.
+        let req: LoadCaseRequest =
+            serde_json::from_str(r#"{"vehicle_preset":"real-car-compact","material_id":"s45c"}"#).unwrap();
+        let r = req.resolve(&mats).unwrap();
+        approx(r.vehicle.mass_kg, 1150.0, 0.001);
+        assert_eq!(r.material.id, "s45c");
+
+        // Explicit vehicle wins over preset.
+        let req: LoadCaseRequest = serde_json::from_str(
+            r#"{"vehicle_preset":"real-car-compact","vehicle":{"mass_kg":999.0}}"#,
+        ).unwrap();
+        let r = req.resolve(&mats).unwrap();
+        approx(r.vehicle.mass_kg, 999.0, 0.001);
+        approx(r.vehicle.wheelbase_mm, 1550.0, 0.001); // serde default fills the rest
+
+        // Unknown ids are errors, not silent fallbacks.
+        let req: LoadCaseRequest =
+            serde_json::from_str(r#"{"vehicle_preset":"nope"}"#).unwrap();
+        assert!(req.resolve(&mats).is_err());
+        let req: LoadCaseRequest =
+            serde_json::from_str(r#"{"material_id":"nope"}"#).unwrap();
+        assert!(req.resolve(&mats).is_err());
+
+        // Inline unknown material resolves and stays yield-less.
+        let req: LoadCaseRequest = serde_json::from_str(
+            r#"{"material":{"id":"x1","name":"X","youngs_modulus_mpa":100000.0,
+                "poisson_ratio":0.3,"density_tonne_per_mm3":5e-9}}"#,
+        ).unwrap();
+        let r = req.resolve(&mats).unwrap();
+        assert!(r.material.yield_strength_mpa.is_none());
+    }
+
+    #[test]
+    fn cantilever_material_variants() {
+        approx(cantilever_root_stress_mpa(), 60.0, 0.001);
+        let s45c = material_by_id("s45c").unwrap();
+        // Steel is ~2.93x stiffer than the legacy aluminium constant.
+        let ratio = cantilever_theory_delta_mm() / cantilever_theory_delta_mm_for_e(s45c.youngs_modulus_mpa);
+        approx(ratio, 205000.0 / 70000.0, 0.001);
+        let (inp, _, _) = cantilever_inp_with_material(&CantileverParams::default(), &s45c);
+        assert!(inp.contains("NAME=S45C"));
+        assert!(inp.contains("205000"));
+        approx(safety_factor(&s45c, cantilever_root_stress_mpa()).unwrap(), 345.0 / 60.0, 0.001);
     }
 
     #[test]

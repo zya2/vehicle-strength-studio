@@ -2,12 +2,15 @@
 //!
 //! Endpoints:
 //!   GET  /health             -> solver availability + version
+//!   GET  /materials          -> material profiles (built-in + MATERIALS_DIR files)
+//!   GET  /vehicles           -> vehicle preset summaries
 //!   POST /jobs/loadcase      -> load-case computation (synchronous, stored as job)
 //!   POST /jobs/cantilever    -> C3D20 cantilever validation via CalculiX (async job)
 //!   GET  /jobs/{id}          -> job status / result
 //!
 //! Config via environment: PORT (default 8731), CCX_PATH, GMSH_PATH,
-//! THREADS (default: min(6, cores)), DATA_DIR (default ./vehicle-fea-data).
+//! THREADS (default: min(6, cores)), DATA_DIR (default ./vehicle-fea-data),
+//! MATERIALS_DIR (default ./materials; *.json profiles override built-ins).
 //! Cross-platform: std::process + PathBuf only, no Unix-only APIs.
 
 use axum::{
@@ -29,6 +32,65 @@ struct AppState {
     counter: Arc<AtomicU64>,
     data_dir: PathBuf,
     threads: usize,
+    materials: Arc<Vec<MaterialProfile>>,
+}
+
+/// Load material profiles: built-ins first, then `*.json` files from `dir`
+/// (one profile object per file). A file profile with an existing id
+/// overrides the built-in; new ids are appended. Invalid files are skipped
+/// with a warning instead of taking the server down.
+fn load_materials(dir: &std::path::Path) -> (Vec<MaterialProfile>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let mut catalogue = builtin_materials();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return (catalogue, warnings), // no dir: built-ins only
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().map(|x| x == "json").unwrap_or(false))
+        .collect();
+    files.sort();
+    for path in files {
+        let parsed = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| {
+                serde_json::from_str::<MaterialProfile>(&text).map_err(|e| e.to_string())
+            })
+            .and_then(|p| p.validate().map(|_| p));
+        match parsed {
+            Ok(profile) => {
+                if let Some(slot) = catalogue.iter_mut().find(|m| m.id == profile.id) {
+                    *slot = profile;
+                } else {
+                    catalogue.push(profile);
+                }
+            }
+            Err(e) => warnings.push(format!("{}: {}", path.display(), e)),
+        }
+    }
+    (catalogue, warnings)
+}
+
+#[derive(serde::Serialize)]
+struct VehiclePresetSummary {
+    id: String,
+    name: String,
+    notes: String,
+}
+
+async fn get_materials(State(st): State<AppState>) -> Json<Vec<MaterialProfile>> {
+    Json((*st.materials).clone())
+}
+
+async fn get_vehicles() -> Json<Vec<VehiclePresetSummary>> {
+    Json(
+        builtin_vehicle_presets()
+            .into_iter()
+            .map(|p| VehiclePresetSummary { id: p.id, name: p.name, notes: p.notes })
+            .collect(),
+    )
 }
 
 fn find_program(env_key: &str, name: &str) -> Option<PathBuf> {
@@ -93,8 +155,25 @@ async fn post_loadcase(
     Json(req): Json<LoadCaseRequest>,
 ) -> (StatusCode, Json<JobResponse>) {
     let id = next_id(&st);
-    match compute_load_case(&req.vehicle, &req.hardpoints, &req.case) {
-        Ok(result) => {
+    let resolved = match req.resolve(&st.materials) {
+        Ok(r) => r,
+        Err(e) => {
+            let job = JobResponse {
+                id,
+                kind: "loadcase".to_string(),
+                status: "failed".to_string(),
+                message: e,
+                result: None,
+            };
+            return (StatusCode::UNPROCESSABLE_ENTITY, Json(store(&st, job).await));
+        }
+    };
+    match compute_load_case(&resolved.vehicle, &resolved.hardpoints, &resolved.case) {
+        Ok(mut result) => {
+            // Traceability: the persisted job record carries the full
+            // material profile and preset actually used.
+            result.material_profile = Some(resolved.material.clone());
+            result.vehicle_preset = resolved.vehicle_preset.clone();
             let job = JobResponse {
                 id,
                 kind: "loadcase".to_string(),
@@ -122,11 +201,36 @@ async fn post_cantilever(
     Json(params): Json<CantileverParams>,
 ) -> (StatusCode, Json<JobResponse>) {
     let id = next_id(&st);
-    let (inp, nn, ne) = cantilever_inp(&params);
-    let theory = cantilever_theory_delta_mm();
+    let material = match resolve_material(
+        &st.materials,
+        params.material_id.as_deref(),
+        params.material.as_ref(),
+    ) {
+        Ok(m) => m,
+        Err(e) => {
+            let job = JobResponse {
+                id,
+                kind: "cantilever".to_string(),
+                status: "failed".to_string(),
+                message: e,
+                result: None,
+            };
+            return (StatusCode::UNPROCESSABLE_ENTITY, Json(store(&st, job).await));
+        }
+    };
+    let (inp, nn, ne) = cantilever_inp_with_material(&params, &material);
+    let theory = cantilever_theory_delta_mm_for_e(material.youngs_modulus_mpa);
+    let root_stress = cantilever_root_stress_mpa();
+    let sf = safety_factor(&material, root_stress);
+    let sf_note = if sf.is_some() {
+        format!("safety factor {:.2} vs theoretical root stress", sf.unwrap())
+    } else {
+        "yield strength unknown: stress only, no safety factor".to_string()
+    };
 
     let Some(ccx) = ccx_path() else {
-        // Honest failure: no solver -> no result. Never fabricate numbers.
+        // Honest failure: no solver -> no FEM result. Never fabricate numbers.
+        // (Theory-based root stress / safety factor are still reported.)
         let result = CantileverResult {
             nodes: nn,
             elements: ne,
@@ -135,6 +239,9 @@ async fn post_cantilever(
             fem_delta_mm: None,
             error_pct: None,
             solver: "none".to_string(),
+            material_profile: Some(material.clone()),
+            root_stress_mpa: root_stress,
+            safety_factor: sf,
         };
         let job = JobResponse {
             id,
@@ -189,12 +296,15 @@ async fn post_cantilever(
                             fem_delta_mm: Some(delta),
                             error_pct: Some(err),
                             solver: ccx.display().to_string(),
+                            material_profile: Some(material.clone()),
+                            root_stress_mpa: root_stress,
+                            safety_factor: sf,
                         };
                         JobResponse {
                             id: id.clone(),
                             kind: "cantilever".to_string(),
                             status: "completed".to_string(),
-                            message: format!("ccx finished; tip error {:.2}%", err),
+                            message: format!("ccx finished; tip error {:.2}%; {}", err, sf_note),
                             result: Some(serde_json::to_value(&result).unwrap()),
                         }
                     }
@@ -274,15 +384,27 @@ async fn main() {
     );
     let _ = std::fs::create_dir_all(data_dir.join("jobs"));
 
+    let materials_dir = PathBuf::from(
+        std::env::var("MATERIALS_DIR").unwrap_or_else(|_| "materials".to_string()),
+    );
+    let (materials, mat_warnings) = load_materials(&materials_dir);
+    for w in &mat_warnings {
+        println!("material profile warning: {}", w);
+    }
+
+    let materials_count = materials.len();
     let state = AppState {
         jobs: Arc::new(Mutex::new(HashMap::new())),
         counter: Arc::new(AtomicU64::new(0)),
         data_dir,
         threads,
+        materials: Arc::new(materials),
     };
 
     let app = Router::new()
         .route("/health", get(health))
+        .route("/materials", get(get_materials))
+        .route("/vehicles", get(get_vehicles))
         .route("/jobs/loadcase", post(post_loadcase))
         .route("/jobs/cantilever", post(post_cantilever))
         .route("/jobs/{id}", get(get_job))
@@ -292,6 +414,62 @@ async fn main() {
     println!("vehicle-fea-server {} listening on {}", VERSION, addr);
     println!("ccx: {:?}", ccx_path());
     println!("gmsh: {:?}", gmsh_path());
+    println!("materials: {} profiles (dir: {})", materials_count, materials_dir.display());
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind failed");
     axum::serve(listener, app).await.expect("server failed");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "vehicle-fea-materials-test-{}-{}",
+            std::process::id(),
+            tag
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn missing_dir_yields_builtins_only() {
+        let (mats, warnings) = load_materials(&PathBuf::from("/nonexistent-materials-dir-xyz"));
+        assert_eq!(mats.len(), builtin_materials().len());
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn file_profiles_override_and_extend() {
+        let dir = temp_dir("override");
+        // Override a7075-t6 yield, add a new unknown material, add one broken file.
+        std::fs::write(
+            dir.join("a7075-t6.json"),
+            r#"{"id":"a7075-t6","name":"A7075-T6 (mill sheet)","temper":"T6",
+                "youngs_modulus_mpa":71700.0,"poisson_ratio":0.33,
+                "density_tonne_per_mm3":2.81e-9,"yield_strength_mpa":510.0,
+                "ultimate_strength_mpa":580.0,"source":"mill sheet 2026-01"}"#,
+        ).unwrap();
+        std::fs::write(
+            dir.join("mystery.json"),
+            r#"{"id":"mystery-alloy","name":"未知合金","youngs_modulus_mpa":120000.0,
+                "poisson_ratio":0.3,"density_tonne_per_mm3":4.5e-9,
+                "yield_strength_mpa":null,"source":"to be measured"}"#,
+        ).unwrap();
+        std::fs::write(dir.join("broken.json"), "{not json").unwrap();
+        std::fs::write(dir.join("ignored.txt"), "{}").unwrap();
+
+        let (mats, warnings) = load_materials(&dir);
+        assert_eq!(mats.len(), builtin_materials().len() + 1);
+        let a = mats.iter().find(|m| m.id == "a7075-t6").unwrap();
+        assert_eq!(a.yield_strength_mpa, Some(510.0));
+        assert_eq!(a.source, "mill sheet 2026-01");
+        let mystery = mats.iter().find(|m| m.id == "mystery-alloy").unwrap();
+        assert!(mystery.yield_strength_mpa.is_none());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("broken.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

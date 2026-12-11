@@ -23,6 +23,16 @@ struct App {
     status_line: String,
     health: Option<HealthResponse>,
     vehicle: VehicleParams,
+    hardpoints: Hardpoints,
+    selected_preset: usize,
+    materials: Vec<MaterialProfile>,
+    /// Index into `materials`; == materials.len() means custom input.
+    selected_material: usize,
+    custom_e: f64,
+    custom_nu: f64,
+    custom_density_g_cm3: f64,
+    custom_yield_known: bool,
+    custom_yield: f64,
     selected_case: usize,
     result: Option<LoadCaseResult>,
     cantilever: Option<JobResponse>,
@@ -39,12 +49,64 @@ impl App {
             status_line: "未接続".to_string(),
             health: None,
             vehicle: VehicleParams::default(),
+            hardpoints: Hardpoints::default(),
+            selected_preset: 0,
+            materials: builtin_materials(),
+            selected_material: 0,
+            custom_e: 70000.0,
+            custom_nu: 0.33,
+            custom_density_g_cm3: 2.70,
+            custom_yield_known: false,
+            custom_yield: 300.0,
             selected_case: 0,
             result: None,
             cantilever: None,
             busy: false,
             tx,
             rx,
+        }
+    }
+
+    fn apply_preset(&mut self, idx: usize) {
+        let presets = builtin_vehicle_presets();
+        if let Some(p) = presets.get(idx) {
+            self.vehicle = p.vehicle.clone();
+            self.hardpoints = p.hardpoints.clone();
+            self.selected_preset = idx;
+        }
+    }
+
+    /// (material_id, inline profile) for the current selection.
+    fn material_selection(&self) -> (Option<String>, Option<MaterialProfile>) {
+        if self.selected_material < self.materials.len() {
+            (Some(self.materials[self.selected_material].id.clone()), None)
+        } else {
+            (None, Some(MaterialProfile {
+                id: "custom".to_string(),
+                name: "カスタム材料".to_string(),
+                temper: None,
+                youngs_modulus_mpa: self.custom_e,
+                poisson_ratio: self.custom_nu,
+                density_tonne_per_mm3: density_from_g_cm3(self.custom_density_g_cm3),
+                yield_strength_mpa: if self.custom_yield_known { Some(self.custom_yield) } else { None },
+                ultimate_strength_mpa: None,
+                source: "user input (client)".to_string(),
+                notes: String::new(),
+            }))
+        }
+    }
+
+    fn selected_material_label(&self) -> String {
+        if self.selected_material < self.materials.len() {
+            let m = &self.materials[self.selected_material];
+            match m.yield_strength_mpa {
+                Some(y) => format!("{}（降伏 {:.0} MPa）", m.name, y),
+                None => format!("{}（降伏不明: 安全率なし）", m.name),
+            }
+        } else if self.custom_yield_known {
+            format!("カスタム材料（降伏 {:.0} MPa）", self.custom_yield)
+        } else {
+            "カスタム材料（降伏不明: 安全率なし）".to_string()
         }
     }
 
@@ -65,10 +127,15 @@ impl App {
     fn run_loadcase(&mut self) {
         let cases = preset_cases();
         let case = cases[self.selected_case].clone();
+        let presets = builtin_vehicle_presets();
+        let (material_id, material) = self.material_selection();
         let req = LoadCaseRequest {
-            vehicle: self.vehicle.clone(),
-            hardpoints: Hardpoints::default(),
+            vehicle: Some(self.vehicle.clone()),
+            hardpoints: Some(self.hardpoints.clone()),
             case,
+            vehicle_preset: presets.get(self.selected_preset).map(|p| p.id.clone()),
+            material_id,
+            material,
         };
         let url = format!("{}/jobs/loadcase", self.server_url.trim_end_matches('/'));
         let tx = self.tx.clone();
@@ -85,12 +152,21 @@ impl App {
 
     fn run_cantilever(&mut self) {
         let url = format!("{}/jobs/cantilever", self.server_url.trim_end_matches('/'));
+        let (material_id, material) = self.material_selection();
+        let params = CantileverParams {
+            nx: 20,
+            ny: 4,
+            nz: 4,
+            threads: None,
+            material_id,
+            material,
+        };
         let tx = self.tx.clone();
         self.busy = true;
         std::thread::spawn(move || {
             let r = ureq::post(&url)
                 .timeout(std::time::Duration::from_secs(30))
-                .send_json(serde_json::json!({"nx": 20, "ny": 4, "nz": 4}))
+                .send_json(serde_json::to_value(&params).unwrap())
                 .map_err(|e| format!("送信失敗: {}", e))
                 .and_then(|resp| resp.into_json::<JobResponse>().map_err(|e| format!("応答解析失敗: {}", e)));
             let _ = tx.send(Msg::Cantilever(r));
@@ -168,7 +244,24 @@ impl eframe::App for App {
             ui.separator();
 
             ui.heading("車両パラメータ");
-            ui.label("初期値は学生フォーミュラ級サンプル。実車両の実測値に置き換えてください。");
+            let presets = builtin_vehicle_presets();
+            ui.horizontal(|ui| {
+                ui.label("車両プリセット:");
+                let before = self.selected_preset;
+                egui::ComboBox::from_id_salt("vehicle_preset")
+                    .selected_text(&presets[self.selected_preset].name)
+                    .show_ui(ui, |ui| {
+                        for (i, p) in presets.iter().enumerate() {
+                            ui.selectable_value(&mut self.selected_preset, i, &p.name);
+                        }
+                    });
+                if self.selected_preset != before {
+                    let idx = self.selected_preset;
+                    self.apply_preset(idx);
+                }
+            });
+            ui.label(&presets[self.selected_preset].notes);
+            ui.label("プリセットは出発点です。数値は実車両の実測値に置き換えてください（編集可）。");
             egui::Grid::new("veh").num_columns(4).show(ui, |ui| {
                 ui.label("車両質量 [kg]");
                 ui.add(egui::DragValue::new(&mut self.vehicle.mass_kg).speed(1.0));
@@ -191,6 +284,55 @@ impl eframe::App for App {
                 ui.add(egui::DragValue::new(&mut self.vehicle.mu_tire).speed(0.05));
                 ui.end_row();
             });
+            ui.separator();
+
+            ui.heading("材料");
+            ui.horizontal(|ui| {
+                ui.label("材料プロファイル:");
+                let selected_text = if self.selected_material < self.materials.len() {
+                    self.materials[self.selected_material].name.clone()
+                } else {
+                    "カスタム".to_string()
+                };
+                egui::ComboBox::from_id_salt("material")
+                    .selected_text(selected_text)
+                    .show_ui(ui, |ui| {
+                        for (i, m) in self.materials.iter().enumerate() {
+                            ui.selectable_value(&mut self.selected_material, i, &m.name);
+                        }
+                        let custom_idx = self.materials.len();
+                        ui.selectable_value(&mut self.selected_material, custom_idx, "カスタム");
+                    });
+            });
+            if self.selected_material < self.materials.len() {
+                let m = &self.materials[self.selected_material];
+                ui.label(format!(
+                    "E={:.0} MPa / ν={:.2} / 密度={:.2} g/cm³ / 出典: {}",
+                    m.youngs_modulus_mpa, m.poisson_ratio, m.density_g_cm3(), m.source
+                ));
+                if !m.notes.is_empty() {
+                    ui.label(&m.notes);
+                }
+            } else {
+                egui::Grid::new("custom_mat").num_columns(4).show(ui, |ui| {
+                    ui.label("ヤング率 E [MPa]");
+                    ui.add(egui::DragValue::new(&mut self.custom_e).speed(100.0));
+                    ui.label("ポアソン比 ν [-]");
+                    ui.add(egui::DragValue::new(&mut self.custom_nu).speed(0.01));
+                    ui.end_row();
+                    ui.label("密度 [g/cm³]");
+                    ui.add(egui::DragValue::new(&mut self.custom_density_g_cm3).speed(0.05));
+                    ui.checkbox(&mut self.custom_yield_known, "降伏強度が分かっている");
+                    ui.end_row();
+                    if self.custom_yield_known {
+                        ui.label("降伏強度 [MPa]");
+                        ui.add(egui::DragValue::new(&mut self.custom_yield).speed(1.0));
+                        ui.end_row();
+                    }
+                });
+                ui.label("降伏強度が不明な材料は応力のみ表示され、安全率は出ません。");
+            }
+            ui.label(format!("選択中: {}", self.selected_material_label()));
             ui.separator();
 
             ui.heading("荷重ケース");
@@ -239,6 +381,15 @@ impl eframe::App for App {
                     "釣合い残差: F={:.2e} N, M={:.2e} Nmm",
                     r.residual_force_n, r.residual_moment_nmm
                 ));
+                if let Some(m) = &r.material_profile {
+                    ui.label(match m.yield_strength_mpa {
+                        Some(y) => format!("材料: {}（降伏 {:.0} MPa）", m.name, y),
+                        None => format!("材料: {}（降伏不明: 安全率なし、応力のみ）", m.name),
+                    });
+                }
+                if let Some(p) = &r.vehicle_preset {
+                    ui.label(format!("車両プリセット: {}", p));
+                }
             }
 
             ui.separator();
@@ -255,6 +406,16 @@ impl eframe::App for App {
                             cr.theory_delta_mm,
                             cr.fem_delta_mm.map(|d| format!("{:.4} mm", d)).unwrap_or_else(|| "未計算".into()),
                             cr.error_pct.map(|e| format!("{:.2}%", e)).unwrap_or_else(|| "-".into())
+                        ));
+                        if let Some(m) = &cr.material_profile {
+                            ui.label(format!("材料: {}", m.name));
+                        }
+                        ui.label(format!(
+                            "根元応力（理論）{:.1} MPa / 安全率 {}",
+                            cr.root_stress_mpa,
+                            cr.safety_factor
+                                .map(|sf| format!("{:.2}", sf))
+                                .unwrap_or_else(|| "なし（降伏不明）".into())
                         ));
                     }
                 }

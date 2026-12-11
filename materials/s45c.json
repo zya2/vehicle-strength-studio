@@ -1,0 +1,1 @@
+{"density_tonne_per_mm3":7.85e-9,"id":"s45c","name":"S45C (機械構造用炭素鋼)","notes":"焼ならし材の規格級値。熱処理条件で大きく変わる。","poisson_ratio":0.29,"source":"JIS/AMS spec-minimum class values (handbook). Verify against the actual mill sheet / temper before ordering.","temper":"焼ならし級","ultimate_strength_mpa":570.0,"yield_strength_mpa":345.0,"youngs_modulus_mpa":205000.0}
