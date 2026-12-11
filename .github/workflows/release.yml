@@ -36,6 +36,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist-server, dist-client | Out-Null
           Copy-Item target/release/vehicle-fea-server.exe, README.md, LICENSE dist-server/
+          Copy-Item materials dist-server/ -Recurse
           Copy-Item target/release/vehicle-fea-client.exe, README.md, LICENSE dist-client/
           Compress-Archive -Path dist-server/* -DestinationPath "vehicle-strength-studio-${{ github.ref_name }}-windows-server.zip"
           Compress-Archive -Path dist-client/* -DestinationPath "vehicle-strength-studio-${{ github.ref_name }}-windows-client.zip"
@@ -44,6 +45,7 @@ jobs:
         run: |
           mkdir -p dist-server dist-client
           cp target/release/vehicle-fea-server README.md LICENSE dist-server/
+          cp -r materials dist-server/
           cp target/release/vehicle-fea-client README.md LICENSE dist-client/
           tar czf "vehicle-strength-studio-${{ github.ref_name }}-linux-server.tar.gz" -C dist-server .
           tar czf "vehicle-strength-studio-${{ github.ref_name }}-linux-client.tar.gz" -C dist-client .
