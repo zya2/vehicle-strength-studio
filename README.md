@@ -40,6 +40,22 @@ FEMソルバーは自作せず、実績のある **CalculiX + Gmsh** を使い�
 自作するのは荷重生成・検証・レポートです。検証ケース
 （片持ち梁たわみ誤差0.13%、円孔平板Kt=3.01）は `validation/RESULTS.md` を参照。
 
+## ダウンロード
+
+リリース資産はOS×役割ごとに分かれています。必要なものだけ落としてください。
+
+| 資産 | 中身 |
+|---|---|
+| `vehicle-strength-studio-vX.Y.Z-windows-server.zip` | Windows用サーバー |
+| `vehicle-strength-studio-vX.Y.Z-windows-client.zip` | Windows用クライアント |
+| `vehicle-strength-studio-vX.Y.Z-linux-server.tar.gz` | Linux用サーバー |
+| `vehicle-strength-studio-vX.Y.Z-linux-client.tar.gz` | Linux用クライアント |
+
+クライアントとサーバーはHTTP+JSONで通信するため、OSの組み合わせは自由です
+（例：Linuxサーバー＋Windowsクライアント）。プロトコルバージョンが合わない
+組み合わせでは、クライアントが接続時に警告を表示します。
+サーバーとクライアントは同じリリースに揃えるのが安全です。
+
 ## 実行方法
 
 ```bash

@@ -109,6 +109,12 @@ impl App {
                         if h.gmsh_available { "あり" } else { "なし" },
                         h.threads
                     );
+                    if h.protocol != PROTOCOL_VERSION {
+                        self.status_line.push_str(&format!(
+                            " / 警告: プロトコル不一致 (server {}, client {})。両方を同じリリースに揃えてください",
+                            h.protocol, PROTOCOL_VERSION
+                        ));
+                    }
                     self.health = Some(h);
                 }
                 Msg::Health(Err(e)) => {

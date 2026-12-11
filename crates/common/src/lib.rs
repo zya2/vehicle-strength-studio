@@ -14,6 +14,12 @@ use serde::{Deserialize, Serialize};
 pub const G: f64 = 9.80665;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Wire protocol version between client and server. The API is HTTP + JSON,
+/// so any OS combination (e.g. Linux server + Windows client) works as long
+/// as both sides speak the same protocol version. Bump this only when the
+/// JSON shapes change incompatibly.
+pub const PROTOCOL_VERSION: u32 = 1;
+
 // ---------------------------------------------------------------------------
 // Small 3-vector helpers (plain arrays keep dependencies minimal)
 // ---------------------------------------------------------------------------
@@ -266,7 +272,12 @@ pub fn compute_load_case(
 ) -> Result<LoadCaseResult, String> {
     let f_cp = wheel_loads(v, case);
     let cp: Vec3 = [0.0, 0.0, -v.tire_radius_mm];
-    let m_cp: Vec3 = [0.0, -f_cp[0] * v.tire_radius_mm, 0.0];
+    // Brake-torque transmission is already inside cross(cp, f_cp): its
+    // y-component (-Fx*R) is the caliper torque reaction on the upright,
+    // and its x-component is the bearing overturning couple. Adding a
+    // separate m_cp term double-counted the brake torque (fixed
+    // 2026-12-11 after the MacPherson FEM reaction-moment cross-check).
+    let brake_torque_nmm = (f_cp[0] * v.tire_radius_mm).abs();
 
     let u_tr = leg_unit(hp.tie_rod_outer, hp.tie_rod_chassis);
     let u_pr = leg_unit(hp.pushrod_lca, hp.pushrod_chassis);
@@ -290,7 +301,7 @@ pub fn compute_load_case(
     let su = skew(hp.ubj);
     let sl = skew(hp.lbj);
     let tr_m = cross(hp.tie_rod_outer, u_tr);
-    let mom_rhs = neg(add(cross(cp, f_cp), m_cp));
+    let mom_rhs = neg(cross(cp, f_cp));
     for i in 0..3 {
         for j in 0..3 {
             a[3 + i][j] = su[i][j];
@@ -334,7 +345,7 @@ pub fn compute_load_case(
     let tr_vec = scale(u_tr, f_tr);
     let f_up = add(add(f_cp, ubj_up), add(lbj_up, tr_vec));
     let m_up = add(
-        add(cross(cp, f_cp), m_cp),
+        cross(cp, f_cp),
         add(cross(hp.ubj, ubj_up), add(cross(hp.lbj, lbj_up), cross(hp.tie_rod_outer, tr_vec))),
     );
     let residual_force = f_up.iter().fold(0.0f64, |m, v| m.max(v.abs()));
@@ -357,8 +368,8 @@ pub fn compute_load_case(
         ubj_on_upright_n: ubj_up,
         lbj_on_upright_n: lbj_up,
         tie_rod_on_upright_n: tr_vec,
-        brake_torque_nm: m_cp[1].abs() / 1000.0,
-        caliper_force_n_at_90mm: m_cp[1].abs() / 90.0,
+        brake_torque_nm: brake_torque_nmm / 1000.0,
+        caliper_force_n_at_90mm: brake_torque_nmm / 90.0,
         residual_force_n: residual_force,
         residual_moment_nmm: residual_moment,
     })
@@ -504,6 +515,10 @@ pub fn parse_dat_tip_delta(dat: &str) -> Option<f64> {
 pub struct HealthResponse {
     pub status: String,
     pub version: String,
+    /// Protocol version of the server; 0 when talking to a pre-0.1.2 server
+    /// that does not report it.
+    #[serde(default)]
+    pub protocol: u32,
     pub ccx_available: bool,
     pub ccx_path: Option<String>,
     pub gmsh_available: bool,
@@ -589,9 +604,9 @@ mod tests {
     #[test]
     fn lc2_braking_matches_python() {
         let r = run("LC2");
-        approx(leg(&r, "LCA_front"), 5391.0, 0.01);
-        approx(leg(&r, "UCA_front"), -3569.0, 0.01);
-        approx(r.lbj_on_upright_n[0], 3773.0, 0.01);
+        approx(leg(&r, "LCA_front"), 3163.0, 0.01);
+        approx(leg(&r, "UCA_front"), -1279.0, 0.01);
+        approx(r.lbj_on_upright_n[0], 2254.0, 0.01);
         approx(r.brake_torque_nm, 319.0, 0.01);
         approx(r.caliper_force_n_at_90mm, 3543.0, 0.01);
         assert!(r.residual_moment_nmm < 1e-6);
@@ -608,9 +623,9 @@ mod tests {
     #[test]
     fn lc4_combined_matches_python() {
         let r = run("LC4");
-        approx(leg(&r, "LCA_front"), 5455.0, 0.01);
+        approx(leg(&r, "LCA_front"), 3672.0, 0.01);
         let lbj_mag = norm(r.lbj_on_upright_n);
-        approx(lbj_mag, 4318.0, 0.01);
+        approx(lbj_mag, 3566.0, 0.01);
         approx(r.mu_used, 1.45, 0.01);
         assert!(!r.mu_exceeded);
     }

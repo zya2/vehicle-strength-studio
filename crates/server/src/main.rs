@@ -60,6 +60,7 @@ async fn health(State(st): State<AppState>) -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok".to_string(),
         version: VERSION.to_string(),
+        protocol: vehicle_fea_common::PROTOCOL_VERSION,
         ccx_available: ccx.is_some(),
         ccx_path: ccx.map(|p| p.display().to_string()),
         gmsh_available: gmsh.is_some(),
